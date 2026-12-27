@@ -38,14 +38,22 @@ def load_mesh(filepath: Path) -> trimesh.Trimesh:
     return loaded
 
 
+def get_principal_extents(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Return rotation-invariant sorted extents [d_max, d_mid, d_min] along principal inertia axes."""
+    aligned = mesh.copy()
+    aligned.apply_transform(mesh.principal_inertia_transform)
+    return np.sort(np.asarray(aligned.extents, dtype=np.float64))[::-1]
+
+
 def compute_obb_ratios(mesh: trimesh.Trimesh) -> Tuple[float, float, float]:
-    """Compute rotation-invariant Oriented Bounding Box (OBB) aspect ratios.
+    """Compute rotation-invariant Principal-Axis Bounding Box aspect ratios.
 
     Returns:
         (ratio_max_mid, ratio_mid_min, ratio_max_min)
-        where d_max >= d_mid >= d_min are the sorted OBB edge lengths.
+        where d_max >= d_mid >= d_min are the sorted edge lengths in the
+        body's principal inertia frame.
     """
-    extents = np.sort(np.asarray(mesh.bounding_box_oriented.extents, dtype=np.float64))[::-1]
+    extents = get_principal_extents(mesh)
     d_max = max(float(extents[0]), _EPS)
     d_mid = max(float(extents[1]), _EPS)
     d_min = max(float(extents[2]), _EPS)
