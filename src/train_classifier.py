@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 import joblib
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.base import BaseEstimator
