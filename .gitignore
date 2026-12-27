@@ -1,0 +1,21 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated datasets & outputs
+data/
+outputs/
+*.stl
+*.joblib
+*.pkl
+!assets/*.png
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
