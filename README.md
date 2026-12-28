@@ -1,95 +1,111 @@
-# AI-Driven 3D CAD Substructuring & Auto-Annotation
-> 부산대학교 기계공학부 학생자율연구(SDL, ANSYS SpaceClaim 자동화)에서 출발한, 이름 없이 손상된 3D CAD 어셈블리를 **모양·크기 기반 AI(지도 분류 + 비지도 군집화)**로 자동 구분하고 소제목·주석·SpaceClaim 스크립트까지 생성하는 Python 시스템
+# AI-Driven 3D CAD Substructuring & SpaceClaim Auto-Annotation (v2)
+> 부산대학교 기계공학부 학생자율연구(SDL, ANSYS SpaceClaim 자동화)에서 출발한, 이름 없이 손상된 복잡한 3D CAD 어셈블리를 **모양·크기 기반 AI(D2 Shape Distribution + 표면 법선 + 주 관성축 정렬)**로 자동 구분하고 **소제목·공학 주석·실시간 SpaceClaim 브릿지 스크립트·로컬 3D 시뮬레이터**까지 생성하는 Python 시스템
 
-![Unsupervised CAD Auto-Grouping & Engineering Annotations](./docs/annotated_cad_gallery.png)
+![v1 vs v2 Complex CAD Unsupervised Ablation](./docs/v1_vs_v2_ablation.png)
 
 ## 1. Overview (프로젝트 개요)
 - **기간:** 2026.12 *(원본 연구: 2026.05 SDL 학생자율연구)*
-- **역할:** 주 관성축 기반 회전 불변 3D 기하 피처 설계, 지도 분류 및 2단계 비지도(모양→크기) 군집화 구현, 자동 소제목·주석·SpaceClaim 스크립트·인터랙티브 3D HTML 뷰어 제작
-- **핵심 기술:** `Python 3.11` `Trimesh` `Shapely` `Scikit-learn` `NumPy` `SciPy` `Matplotlib` `Pytest` `ANSYS SpaceClaim API`
-- **해결하려는 문제:** 기존 ANSYS SpaceClaim 자동화 스크립트(`A_Substructuring`)는 `bname.Split()[0].startswith('Bracket')`처럼 부품 **이름 규칙**에만 의존해 이름이 손실된 CAD 파일(`Solid_0001`, `Imported_0024` 등)을 정리할 수 없었습니다. 이를 해결하기 위해 **① 지도 학습 기반 부품 자동 분류**와 **② 정답 라벨이 전혀 없어도 모양과 크기별로 자동 그룹핑하고 소제목·공학 주석을 달아주는 비지도 시스템**을 구현했습니다.
+- **역할:** 주 관성축 기반 회전 불변 3D 기하 피처 및 D2/법선 v2 엔진 설계, 2단계 비지도(모양→크기) 군집화·자동 주석 구현, ANSYS SpaceClaim IronPython 실시간 브릿지 스크립트 및 로컬 인터랙티브 시뮬레이터 개발
+- **핵심 기술:** `Python 3.11` `Trimesh` `Shapely` `Scikit-learn` `NumPy` `SciPy` `Matplotlib` `Pytest` `ANSYS SpaceClaim API (V23)`
+- **해결하려는 문제:** 기존 ANSYS SpaceClaim 스크립트(`A_Substructuring`)는 이름 문자열(`bname.Split()[0].startswith(...)`)에만 의존하여, 이름이 손실되거나(`CAD_Body_0001`, `Imported_Geo_0042`) 면이 일부 깨진(Non-watertight) 복잡한 산업용 CAD 어셈블리(기어, 플랜지, 엘보 파이프, T밸브, U브래킷, 와셔 등)를 정리할 수 없었습니다. 본 프로젝트는 **정답 라벨 없이도 모양과 크기별로 자동 군집화하고 공학적 소제목·주석을 부여하며, SpaceClaim 내부에서 원클릭 실시간 정렬(및 저사양 PC용 로컬 시뮬레이션)을 제공**합니다.
 
 ## 2. System Architecture & Pipeline
-- **데이터 생성 (`src/cad_generator.py`):** `Trimesh` + `Shapely`로 6종 기계 부품(`Bolt`, `Nut`, `Pipe`, `Bracket`, `Frame`, `Tank`)의 Watertight STL 메쉬 240개를 생성하고, 무작위 3D 회전 및 85%의 오염된 파일명을 부여합니다.
-- **회전 불변 피처 추출 (`src/geometry_features.py`):** 강체 동역학의 **주 관성축 좌표 변환(`principal_inertia_transform`)**으로 정렬한 치수 비율, `Solidity`, `Sphericity`, 주 관성모멘트 비율, `Euler Number` 등 10차원 피처를 추출합니다.
-- **2단계 비지도 군집화 & 자동 주석 (`src/unsupervised_annotator.py`):**
-  1. **Stage 1 (모양 군집화):** 크기 변수를 제외한 8차원 모양·위상 피처만으로 계층적 군집화(`AgglomerativeClustering`) 수행 (Silhouette Score로 최적 그룹 수 자동 탐색)
-  2. **Stage 2 (크기 세분화):** 각 모양 그룹 내부에서 주축 최대 길이(`d_max`)와 체적(`log10 Volume`)으로 `Small / Medium / Large` 자동 세분화
-  3. **자동 소제목·주석 및 출력:** 평균 치수(`L × W × H mm`), 개수, 위상 지표를 조합해 소제목·BOM 리포트(`cad_bom_report.md`), SpaceClaim V23 스크립트(`annotated_spaceclaim_script.py`), 오프라인 3D HTML 뷰어(`cad_cluster_viewer.html`)를 자동 생성
+- **범용 CAD 입력 (`src/cad_importer.py`):** 임의 폴더의 `.stl/.obj/.ply` 파일 또는 여러 부품이 합쳐진 단일 멀티바디 `.stl`을 자동 분리합니다. 또한 6종 산업 부품(`Washer`, `Flange`, `U_Bracket`, `Elbow_Pipe`, `Spur_Gear`, `T_Valve`)에 15%의 Non-watertight 손상을 섞은 실전 테스트셋 생성을 지원합니다.
+- **v2 30차원 강건 기하 피처 (`src/geometry_features.py`):**
+  1. 주 관성축 정렬(`principal_inertia_transform`) 기반 회전 불변 치수 비율 (손상 메쉬는 Surface PCA 자동 폴백)
+  2. `Solidity`, `Sphericity`, 주 관성모멘트 비율, `Euler Number` (관통 홀 및 멀티쉘 위상 판별)
+  3. **D2 Shape Distribution** (표면 점쌍 거리 16구간 히스토그램 → PCA 3축 압축)
+  4. **Surface Normal Descriptors** (주축 평면도 `axial_planarity`, 곡면 모서리 비율 `curved_edge_ratio`, 직각/치형 모서리 비율 `sharp_edge_ratio`)
+- **2단계 비지도 군집화 & SpaceClaim 연동 (`src/unsupervised_annotator.py`, `src/spaceclaim_simulator.py`, `spaceclaim/run_ai_substructuring_bridge.py`):**
+  - **Stage 1 (모양 군집화)** → **Stage 2 (크기 세분화 `Small/Medium/Large`)** → **자동 소제목·주석 생성**
+  - **연구실 PC:** SpaceClaim에서 `spaceclaim/run_ai_substructuring_bridge.py` 실행 시 외부 Python AI를 자동 호출해 실시간 트리 정렬
+  - **일반 노트북:** `outputs/spaceclaim_sim_viewer.html`에서 SpaceClaim 구조 트리 애니메이션·3D 부품 회전·API 콘솔 로그를 실시간 시뮬레이션
 
-![Unsupervised Shape & Size Clustering Overview](./docs/clustering_overview.png)
+![Complex CAD Unsupervised Shape & Size Clustering](./docs/complex_clustering_overview.png)
 
 | 모듈 | 역할 및 핵심 알고리즘 | 검증 결과 |
 | :--- | :--- | :--- |
-| `main.py` | 원클릭 실행 진입점 (비지도 군집화 + 3D 뷰어 생성) | 240개 부품 12개 소제목 자동 생성 |
-| `src/cad_generator.py` | 6종 파라메트릭 3D STL 생성 (무작위 회전·이름 오염) | Watertight 메쉬 240개 생성 |
-| `src/geometry_features.py` | 주 관성축 정렬 OBB, `Solidity`, `Sphericity`, `Euler Number` | `pytest` 기하 검증 통과 |
-| `src/train_classifier.py` | Rule-based Baseline vs `RandomForest(150)` 지도 학습 비교 | 테스트 정확도 **100.0%** (Baseline `15.0%`) |
-| `src/unsupervised_annotator.py` | 모양(1차)→크기(2차) 비지도 군집화 + 자동 주석 + HTML 3D 뷰어 | **6개 모양 그룹 완벽 발견** (Silhouette `0.6715`) |
-| `src/substructure_exporter.py` | 지도 분류 결과 기반 ANSYS SpaceClaim V23 스크립트 생성 | 240개 바디 그룹화 스크립트 출력 |
+| `main.py` | 원클릭 CLI 진입점 (`--mode complex/basic`, `--input <path>`) | v1 vs v2 비교 + 로컬 시뮬레이터 생성 |
+| `src/cad_importer.py` | 6종 복잡 산업 부품(15% 손상) 생성 & 멀티바디 STL 자동 분리 | 150개 복잡 메쉬 & 멀티바디 분리 통과 |
+| `src/geometry_features.py` | v1(10D) + v2(30D: D2 + 법선 + Non-watertight 복구) 피처 엔진 | 깨진 메쉬 NaN/크래시 0건 |
+| `src/unsupervised_annotator.py` | 블록 정규화 기반 모양→크기 2단계 군집화 + 공학 소제목·주석 | 복잡 CAD **Purity 96.0% / ARI 84.1%** |
+| `src/spaceclaim_simulator.py` | SpaceClaim 브릿지 백엔드 + 오프라인 HTML 로컬 시뮬레이터 | 실시간 구조 트리 애니메이션 & 3D 뷰어 |
+| `spaceclaim/run_ai_substructuring_bridge.py` | ANSYS SpaceClaim V23/V252 원클릭 IronPython 브릿지 스크립트 | 연구실 SpaceClaim 즉시 실행 가능 |
 
 ## 3. Troubleshooting (문제 해결 과정) ⭐
-- **문제 1: 3D 회전된 파이프·너트의 OBB 치수가 부풀어 올라 6개 부품이 9개 그룹으로 쪼개진 문제**
-  - **원인:** `trimesh`의 `mesh.bounding_box_oriented.extents`가 회전된 박스 자체의 로컬 변 길이가 아니라 월드 좌표축(AABB) 기준 투영 크기를 반환해, 회전 각도에 따라 파이프 직경(`21mm`)이 `90~150mm`로 왜곡되고 `OBB` 피처 중요도도 `0.0069` 이하로 무력화됨.
-  - **해결:** 강체 동역학의 **주 관성축 변환(`mesh.principal_inertia_transform`)**으로 메쉬를 고유 관성 좌표계에 정렬한 뒤 치수(`get_principal_extents`)를 측정하도록 교체함.
-  - **결과:** 비지도 군집화의 **Silhouette Score가 `0.5173 → 0.6715`로 대폭 상승**하고, 자동 발견 모양 그룹 수가 `9개(과분할) → 정확한 6개(각 40개, 순도 100%)`로 교정됨. 지도 모델에서도 `obb_ratio` 중요도가 `0.0069 → 0.1180`(Top 3)로 회복됨.
-- **문제 2: 크기가 비슷한 `Bolt`, `Nut`, `Bracket`의 형상 혼동**
-  - **원인:** 단순 크기나 종횡비만으로는 관통 홀 유무와 오목(L자) 구조를 완전히 구분하기 어려움.
-  - **해결:** 볼록 껍질 대비 체적 비율(`Solidity`), 구형도(`Sphericity`), 위상 불변량(`Euler Number = 2 - 2g`)을 결합함. (`Nut/Pipe/Frame`은 `Euler=0`, `Bracket/Tank`는 `2`, `Bolt`는 `4`)
-  - **결과:** 라벨 없는 비지도 군집화에서도 6종 형상이 겹침 없이 분리되고, `Compact Hollow Ring`, `Elongated Hollow Tube` 등 공학적 소제목 자동 부여에 성공함.
-- **문제 3: Windows/헤드리스 환경에서 `matplotlib` Tkinter 에러 발생**
-  - **원인:** `pytest` 및 백그라운드 실행 시 기본 GUI 백엔드(`TkAgg`)가 `init.tcl`을 찾지 못해 `TclError` 발생.
-  - **해결:** `matplotlib.use("Agg")` 비대화형 백엔드를 명시해 모든 환경에서 안정적으로 고해상도 PNG를 저장하도록 수정함.
+- **문제 1: 16구간 D2 히스토그램을 그대로 `StandardScaler`에 넣었을 때 v2 군집화가 2개로 붕괴한 문제 (차원의 저주)**
+  - **원인:** 16개 D2 구간 중 0이 많은 꼬리 구간(bin)이 `StandardScaler`로 분산 1.0까지 증폭되면서 노이즈가 유클리드 거리를 지배해, v2 초기 실험에서 `ARI 13.9% / Purity 33.3% (k=2)`로 오히려 v1(`ARI 76.9% / Purity 90.0%`)보다 크게 하락함.
+  - **해결:** ① 16구간 D2 히스토그램을 상위 3개 주성분(`PCA(3)`)으로 압축, ② 얇은 와셔의 극단적 종횡비(`50:1`)를 `log1p(OBB)`로 완화, ③ 플랜지 4홀/6홀의 오일러 수 차이를 `sign(χ)·log1p(|χ|)`로 압축한 뒤 블록별 가중 정규화 적용.
+  - **결과:** 복잡 산업 CAD(150개, 15% 손상 메쉬 포함)에서 **ARI `13.9% → 84.1%`**, **Purity `33.3% → 96.0%`**로 개선되며 v1(`ARI 76.9%`, `Purity 90.0%`)을 모든 지표에서 상회함.
+- **문제 2: 3D 회전된 파이프·너트의 `bounding_box_oriented.extents` 치수 왜곡**
+  - **원인:** `trimesh`의 `bounding_box_oriented.extents`가 로컬 박스 변 길이가 아닌 월드 좌표축 투영(AABB) 길이를 반환해 회전 시 파이프 직경(`21mm`)이 `90~150mm`로 부풀고 6개 부품이 9개 그룹으로 과분할됨.
+  - **해결:** 강체 동역학의 **주 관성축 변환(`principal_inertia_transform`)**으로 정렬 후 치수 추출(손상 메쉬는 Surface PCA 폴백).
+  - **결과:** 기본 6종 어셈블리에서 Silhouette **`0.5173 → 0.6715`**, 자동 발견 그룹 **`9개 → 정확한 6개(순도 100%)`** 달성.
+- **문제 3: 저사양 PC에서 무거운 ANSYS SpaceClaim을 띄우기 어려운 개발·검증 환경 제약**
+  - **원인:** IronPython 내장 엔진 제약으로 외부 AI 라이브러리를 직접 임포트할 수 없고, 노트북 사양상 대형 `.scdoc` 구동이 부담됨.
+  - **해결:** SpaceClaim용 실제 `.NET Process` 브릿지 스크립트(`spaceclaim/run_ai_substructuring_bridge.py`)와 동일한 JSON 계약을 사용하는 **오프라인 SpaceClaim 로컬 시뮬레이터(`outputs/spaceclaim_sim_viewer.html`)**를 분리 구현함.
 
 ## 4. Results & Demo
-- **지도 학습 정량 성과 (테스트셋 60개, 이름 오염률 85%):**
-  - Rule-based Baseline (SDL 기존 방식): **`15.0%`** → AI Geometry Model: **`100.0%`** (Macro-F1 `1.0000`)
-- **비지도 군집화 & 자동 주석 성과 (240개 전체, 정답 라벨 0개 사용):**
-  - 자동 발견 모양 그룹: **`6개`** (6종 부품 각 40개씩 완벽 분리, Silhouette **`0.6715`**)
-  - 크기 세분화 소제목: **`12개`** (`Small / Large` 자동 분할, 평균 `L × W × H mm` 및 `Euler/Solidity` 주석 생성)
-  - 전체 자동화 테스트 (`pytest`): **`6 passed in 27.96s`**
+- **전체 자동화 테스트 (`pytest`):** **`9 passed in 21.05s`** (경고 0건)
+- **복잡 산업용 CAD(150개, 15% Non-watertight 손상) 비지도 군집화 v1 vs v2 Ablation:**
+  - **v1 (10 Base Features):** ARI `76.9%` | Purity `90.0%` | Silhouette `56.7%`
+  - **v2 (30 Features: +D2 PCA +Normals +Hole Repair):** **ARI `84.1%` (+7.2%p)** | **Purity `96.0%` (+6.0%p)** | **Silhouette `56.9%`**
+- **기본 6종 CAD(240개, 이름 오염 85%):**
+  - 지도 분류 정확도: Rule-based `15.0%` → **AI `100.0%`** (Macro-F1 `1.0000`)
+  - 비지도 군집화: **6개 모양 그룹 완벽 발견** (Silhouette `0.6715`) → 12개 크기 소제목 자동 생성
 
-| Baseline vs AI Accuracy | Confusion Matrix | Feature Importance |
-| :---: | :---: | :---: |
-| ![Baseline vs AI](./docs/baseline_vs_ai.png) | ![Confusion Matrix](./docs/confusion_matrix.png) | ![Feature Importance](./docs/feature_importance.png) |
+| Basic 6-Class Annotated Gallery | Supervised Baseline vs AI |
+| :---: | :---: |
+| ![Annotated CAD Gallery](./docs/annotated_cad_gallery.png) | ![Baseline vs AI](./docs/baseline_vs_ai.png) |
 
 <details>
-<summary>빠른 실행 & 인터랙티브 3D 뷰어 열기 (Quick Start)</summary>
+<summary>빠른 실행 & SpaceClaim 로컬 시뮬레이터 열기 (Quick Start)</summary>
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 1) 전체 테스트 실행
+# 1) 전체 9개 테스트 실행
 .\.venv\Scripts\python.exe -m pytest -v
 
-# 2) 비지도 모양·크기 군집화 + 자동 소제목·주석 + 3D HTML 뷰어 생성
+# 2) 복잡 산업용 CAD v2 분석 + v1/v2 비교 + SpaceClaim 로컬 시뮬레이터 생성
 .\.venv\Scripts\python.exe main.py
 
-# 3) 브라우저에서 인터랙티브 3D 뷰어 열기
-start "outputs\cad_cluster_viewer.html"
+# 3) 원하는 새 CAD 폴더(또는 멀티바디 .stl 파일)로 실행할 때
+.\.venv\Scripts\python.exe main.py --input "C:\path\to\your\cad_folder"
+
+# 4) 브라우저에서 실시간 SpaceClaim 로컬 시뮬레이터 열기
+start "outputs\spaceclaim_sim_viewer.html"
 ```
 </details>
 
 ## 5. Repository Structure
 ```text
-├── main.py                           # 원클릭 실행 진입점 (비지도 군집화 + 3D 뷰어 생성)
+├── main.py                                      # CLI 메인 진입점 (--mode complex/basic, --input)
+├── spaceclaim/
+│   └── run_ai_substructuring_bridge.py          # ANSYS SpaceClaim V23/V252 실시간 AI 브릿지 스크립트
 ├── src/
-│   ├── cad_generator.py              # 6종 파라메트릭 3D CAD(.stl) 데이터셋 생성기
-│   ├── geometry_features.py          # 주 관성축 정렬 기반 10차원 기하학·위상 피처 추출
-│   ├── train_classifier.py           # Rule-based vs AI 지도 학습·평가 및 시각화
-│   ├── substructure_exporter.py      # 지도 분류 결과 기반 SpaceClaim V23 스크립트 생성
-│   └── unsupervised_annotator.py     # 모양→크기 2단계 비지도 군집화, 자동 주석 및 3D HTML 뷰어
+│   ├── cad_generator.py                         # 기본 6종 파라메트릭 3D CAD(.stl) 생성기
+│   ├── cad_importer.py                          # 복잡 6종 산업 CAD 생성기 & 범용 멀티바디 임포터
+│   ├── geometry_features.py                     # v1(10D) & v2(30D: D2 + 법선 + 손상 복구) 피처 엔진
+│   ├── train_classifier.py                      # Rule-based vs AI 지도 학습·평가
+│   ├── substructure_exporter.py                 # 지도 분류 기반 SpaceClaim 스크립트 생성기
+│   ├── unsupervised_annotator.py                # 2단계(모양→크기) 비지도 군집화 & 자동 소제목·주석
+│   └── spaceclaim_simulator.py                  # SpaceClaim 브릿지 백엔드, Ablation & 로컬 HTML 시뮬레이터
 ├── tests/
-│   ├── test_challenges.py            # 기하 피처·지도 학습·SpaceClaim 테스트
-│   └── test_annotator.py             # 비지도 군집화 및 자동 주석 통합 테스트
+│   ├── test_challenges.py                       # 기하 피처·지도 학습·SpaceClaim 테스트
+│   ├── test_annotator.py                        # 기본 비지도 군집화 통합 테스트
+│   └── test_v2_simulator.py                     # v2 손상 메쉬·멀티바디 분리·시뮬레이터·Ablation 테스트
 ├── docs/
-│   ├── annotated_cad_gallery.png     # 12개 자동 소제목·주석 3D 부품 갤러리
-│   ├── clustering_overview.png       # Stage 1(모양 PCA) & Stage 2(크기 세분화) 시각화
-│   ├── cad_samples.png               # 6종 원본 부품 3D 형상 갤러리
-│   ├── baseline_vs_ai.png            # Rule-based vs AI 정확도 비교
-│   ├── confusion_matrix.png          # 혼동 행렬
-│   └── feature_importance.png        # 주 관성축 반영 피처 중요도
+│   ├── v1_vs_v2_ablation.png                    # 복잡 CAD v1 vs v2 성능 비교 그래프
+│   ├── complex_clustering_overview.png          # 복잡 CAD 모양 PCA & 크기 세분화 그래프
+│   ├── complex_annotated_gallery.png            # 복잡 CAD 3D 자동 주석 갤러리
+│   ├── annotated_cad_gallery.png                # 기본 6종 3D 자동 주석 갤러리
+│   ├── clustering_overview.png                  # 기본 6종 군집화 그래프
+│   ├── cad_samples.png                          # 기본 6종 형상 갤러리
+│   ├── baseline_vs_ai.png                       # Rule-based vs AI 정확도 비교
+│   ├── confusion_matrix.png                     # 혼동 행렬
+│   └── feature_importance.png                   # 피처 중요도
 ├── requirements.txt
 └── README.md
 ```
