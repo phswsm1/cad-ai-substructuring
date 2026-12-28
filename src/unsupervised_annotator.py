@@ -40,17 +40,24 @@ from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
 from src.geometry_features import (
+    D2_BINS,
     FEATURE_NAMES,
+    V2_FEATURE_NAMES,
     extract_features,
+    extract_features_v2,
     get_principal_extents,
     load_mesh,
 )
 
-# Indices inside the 10-D feature vector from geometry_features.py:
+# Indices inside the 10-D v1 feature vector:
 # [0] log_volume, [1] log_area  --> Size features
 # [2..9] obb_ratios(3), solidity, sphericity, inertia_ratios(2), euler_number --> Shape+Topology
 SIZE_FEATURE_IDX = [0, 1]
 SHAPE_FEATURE_IDX = [2, 3, 4, 5, 6, 7, 8, 9]
+
+# Indices inside the 30-D v2 feature vector (excludes size & watertight flag for pure shape clustering):
+# [2..9] base shape+topology, [10..25] D2 shape distribution (16 bins), [26..28] normal planarity/curvature
+V2_SHAPE_FEATURE_IDX = list(range(2, 10 + D2_BINS + 3))
 
 
 @dataclass
@@ -87,7 +94,7 @@ class GroupAnnotation:
     members: List[str]
 
 
-def extract_part_records(mesh_dir: Path) -> List[PartRecord]:
+def extract_part_records(mesh_dir: Path, feature_mode: str = "v1") -> List[PartRecord]:
     """Load all .stl files in mesh_dir and compute features + physical dimensions."""
     stl_files = sorted(mesh_dir.glob("*.stl"))
     if not stl_files:
@@ -96,15 +103,17 @@ def extract_part_records(mesh_dir: Path) -> List[PartRecord]:
     records: List[PartRecord] = []
     for stl_path in stl_files:
         mesh = load_mesh(stl_path)
-        feat = extract_features(mesh)
+        feat = extract_features_v2(mesh) if feature_mode == "v2" else extract_features(mesh)
         extents = get_principal_extents(mesh)
+        raw_vol = abs(float(mesh.volume)) if mesh.is_watertight else 0.0
+        vol = raw_vol if raw_vol > 1e-9 else abs(float(mesh.convex_hull.volume)) * 0.5
         records.append(
             PartRecord(
                 filename=stl_path.name,
                 filepath=str(stl_path),
                 features=feat,
                 obb_extents=extents,
-                volume=abs(float(mesh.volume)),
+                volume=vol,
                 area=float(mesh.area),
             )
         )
@@ -116,18 +125,42 @@ def cluster_by_shape(
     n_clusters: Optional[int] = None,
     k_min: int = 2,
     k_max: int = 9,
+    feature_mode: str = "v1",
 ) -> Tuple[np.ndarray, float, np.ndarray]:
     """Stage 1: Unsupervised clustering using ONLY scale-invariant shape & topology features.
+
+    In v2 mode, avoids the curse of dimensionality on 16 raw D2 histogram bins by:
+      - log1p-compressing OBB ratios (prevents ultra-thin washers from dominating distance)
+      - signed-log compressing Euler characteristic (keeps 4-hole & 6-hole flanges coherent)
+      - compressing 16-bin D2 histogram to top-3 PCA shape-curve components
+      - block-balancing base geometry, topology, D2 curve, and surface normal descriptors.
 
     Returns:
         (shape_labels, best_silhouette, scaled_shape_features)
     """
     X_full = np.vstack([r.features for r in records])
-    X_shape = X_full[:, SHAPE_FEATURE_IDX]
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X_shape)
-
     n_samples = len(records)
+
+    if feature_mode == "v2" and X_full.shape[1] >= 29 and n_samples >= 4:
+        obb_log = np.log1p(np.maximum(X_full[:, 2:5], 0.0))
+        shape_rest = X_full[:, 5:9]
+        euler_log = np.sign(X_full[:, 9:10]) * np.log1p(np.abs(X_full[:, 9:10]))
+        d2_raw = X_full[:, 10 : 10 + D2_BINS]
+        n_d2_comp = min(3, n_samples - 1, d2_raw.shape[1])
+        d2_pca = PCA(n_components=n_d2_comp, random_state=42).fit_transform(d2_raw)
+        normals = X_full[:, 10 + D2_BINS : 10 + D2_BINS + 3]
+
+        X_scaled = np.hstack([
+            StandardScaler().fit_transform(obb_log),
+            StandardScaler().fit_transform(shape_rest),
+            StandardScaler().fit_transform(euler_log) * 1.2,
+            StandardScaler().fit_transform(d2_pca) * 1.2,
+            StandardScaler().fit_transform(normals) * 1.3,
+        ])
+    else:
+        X_shape = X_full[:, SHAPE_FEATURE_IDX]
+        X_scaled = StandardScaler().fit_transform(X_shape)
+
     if n_samples < 3:
         labels = np.zeros(n_samples, dtype=int)
         return labels, 0.0, X_scaled
@@ -216,16 +249,32 @@ def describe_geometry_semantics(
     mean_solidity: float,
     mean_sphericity: float,
     median_euler: float,
+    normal_stats: Optional[Tuple[float, float, float]] = None,
 ) -> str:
-    """Generate a domain-meaningful mechanical shape name purely from geometry & topology."""
+    """Generate a domain-meaningful mechanical shape name purely from geometry, topology & normals."""
     r_max_mid, r_mid_min, r_max_min = mean_obb_ratios
+    planarity, curved_ratio, sharp_ratio = normal_stats if normal_stats else (0.5, 0.2, 0.2)
 
+    # Multi-hole parts (e.g. bolted flange: central bore + 4~6 bolt holes => Euler <= -4)
+    if median_euler <= -3.5:
+        return "Multi-Hole Disc (Flange-like)"
+
+    # Multi-shell assemblies (e.g. T-valve with 4 shells => Euler >= 6; Bolt with 2 shells => Euler ~ 4)
+    if median_euler >= 6.0:
+        return "Multi-Port Valve Body (T-Valve-like)"
     if median_euler >= 3.5:
         return "Multi-Shell Fastener (Bolt-like)"
 
-    if abs(median_euler) < 0.5:  # genus = 1 (single through-hole)
+    # Single through-hole topology (genus = 1, Euler ~ 0)
+    if abs(median_euler) < 0.8:
+        if curved_ratio >= 0.40 and mean_solidity < 0.45:
+            return "Curved Hollow Elbow (Elbow-Pipe-like)"
         if r_max_mid >= 3.0 and mean_solidity < 0.50:
             return "Elongated Hollow Tube (Pipe-like)"
+        if r_mid_min >= 5.5 and planarity >= 0.80:
+            return "Thin Flat Ring (Washer-like)"
+        if sharp_ratio >= 0.38 and mean_solidity >= 0.55 and planarity < 0.82:
+            return "Toothed Hollow Disc (Spur-Gear-like)"
         if r_mid_min >= 2.2 and mean_solidity >= 0.60:
             return "Compact Hollow Ring (Nut-like)"
         return "Open Hollow Frame (Frame-like)"
@@ -235,6 +284,8 @@ def describe_geometry_semantics(
         if r_max_min >= 3.0:
             return "Solid Shaft / Rod"
         return "Solid Cylindrical Vessel (Tank-like)"
+    if mean_solidity < 0.30 and planarity >= 0.90 and sharp_ratio >= 0.45:
+        return "Deep Concave Channel (U-Bracket-like)"
     if mean_solidity < 0.68:
         return "Concave Structural Plate (Bracket-like)"
     return "General Solid Component"
@@ -243,11 +294,12 @@ def describe_geometry_semantics(
 def run_unsupervised_annotation(
     mesh_dir: Path,
     n_shape_clusters: Optional[int] = None,
+    feature_mode: str = "v1",
 ) -> Tuple[List[PartRecord], List[GroupAnnotation], Dict[str, float], np.ndarray]:
     """Run full 2-stage unsupervised clustering and automatic annotation."""
-    records = extract_part_records(mesh_dir)
+    records = extract_part_records(mesh_dir, feature_mode=feature_mode)
     shape_labels, shape_sil, X_shape_scaled = cluster_by_shape(
-        records, n_clusters=n_shape_clusters
+        records, n_clusters=n_shape_clusters, feature_mode=feature_mode
     )
 
     for rec, cid in zip(records, shape_labels):
@@ -277,11 +329,19 @@ def run_unsupervised_annotation(
             float(np.mean(feats_arr[:, 3])),
             float(np.mean(feats_arr[:, 4])),
         )
+        normal_stats = None
+        if feature_mode == "v2" and feats_arr.shape[1] >= 29:
+            normal_stats = (
+                float(np.mean(feats_arr[:, 26])),
+                float(np.mean(feats_arr[:, 27])),
+                float(np.mean(feats_arr[:, 28])),
+            )
         shape_desc = describe_geometry_semantics(
             mean_ratios,
             float(np.mean(feats_arr[:, 5])),
             float(np.mean(feats_arr[:, 6])),
             float(np.median(feats_arr[:, 9])),
+            normal_stats=normal_stats,
         )
 
         tier_order = ["Small", "Medium", "Large", "Standard"]
