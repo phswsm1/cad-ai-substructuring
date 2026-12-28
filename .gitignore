@@ -11,6 +11,8 @@ __pycache__/
 data/
 outputs/
 *.stl
+*.step
+*.stp
 *.joblib
 *.pkl
 !assets/*.png
