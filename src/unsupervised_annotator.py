@@ -271,7 +271,7 @@ def describe_geometry_semantics(
             return "Curved Hollow Elbow (Elbow-Pipe-like)"
         if r_max_mid >= 3.0 and mean_solidity < 0.50:
             return "Elongated Hollow Tube (Pipe-like)"
-        if r_mid_min >= 5.5 and planarity >= 0.80:
+        if r_mid_min >= 5.5 and planarity >= 0.80 and mean_solidity >= 0.58:
             return "Thin Flat Ring (Washer-like)"
         if sharp_ratio >= 0.38 and mean_solidity >= 0.55 and planarity < 0.82:
             return "Toothed Hollow Disc (Spur-Gear-like)"
@@ -284,6 +284,8 @@ def describe_geometry_semantics(
         if r_max_min >= 3.0:
             return "Solid Shaft / Rod"
         return "Solid Cylindrical Vessel (Tank-like)"
+    if 0.55 <= mean_solidity <= 0.82 and r_max_mid >= 1.9 and r_mid_min <= 1.35:
+        return "Stepped Fastener (Bolt-like)"
     if mean_solidity < 0.30 and planarity >= 0.90 and sharp_ratio >= 0.45:
         return "Deep Concave Channel (U-Bracket-like)"
     if mean_solidity < 0.68:
