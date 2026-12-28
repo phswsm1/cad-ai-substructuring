@@ -1,9 +1,10 @@
-"""Main entry point: Run Complex CAD v2 AI Auto-Annotation & SpaceClaim Local Simulator.
+"""Main entry point: v3 STEP Assembly Disassembler + v2 AI Substructuring + Local Simulator.
 
 Examples:
-    python main.py                              # Complex 6-part industrial CAD + SpaceClaim Simulator
-    python main.py --mode basic                 # Original 6-part basic CAD dataset
-    python main.py --input "C:\\path\\to\\cad"  # Any custom STL/OBJ folder or multi-body STL file
+    python main.py                                    # v3: Single .STEP assembly -> individual .step parts in subtitle folders
+    python main.py --input "C:\\path\\assembly.step"  # Disassemble & annotate ANY .step/.stp assembly file
+    python main.py --mode complex                     # v2: 150 complex STL parts (15% damaged) + v1/v2 ablation
+    python main.py --mode basic                       # v1: 240 basic 6-class STL parts
 """
 
 from __future__ import annotations
@@ -20,49 +21,77 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.cad_generator import generate_dataset
 from src.cad_importer import generate_complex_dataset
 from src.spaceclaim_simulator import run_local_simulation, run_v1_vs_v2_ablation
+from src.step_disassembler import generate_sample_step_assembly, run_step_assembly_pipeline
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="AI-Driven 3D CAD Auto-Substructuring & SpaceClaim Local Simulator"
+        description="AI-Driven 3D CAD Assembly Disassembler & Auto-Annotation System (v3)"
     )
     parser.add_argument(
         "--mode",
-        choices=["complex", "basic"],
-        default="complex",
-        help="Built-in dataset to simulate when --input is not specified (default: complex)",
+        choices=["step", "complex", "basic"],
+        default="step",
+        help="Built-in workflow when --input is omitted (default: step)",
     )
     parser.add_argument(
         "--input",
         type=str,
         default=None,
-        help="Path to a custom folder of .stl/.obj files or a single multi-body .stl assembly",
+        help="Path to a .step/.stp assembly file, a multi-body .stl, or a folder of meshes",
     )
     parser.add_argument(
         "--feature-mode",
         choices=["v1", "v2"],
         default="v2",
-        help="Feature engine version: v1 (10 base) or v2 (30 D2+Normal+Guard, default)",
+        help="Geometry feature engine version (default: v2)",
     )
     args = parser.parse_args()
 
     output_dir = PROJECT_ROOT / "outputs"
     docs_dir = PROJECT_ROOT / "docs"
 
+    # Case 1: Custom .step/.stp file or default --mode step
+    if args.input and Path(args.input).suffix.lower() in (".step", ".stp"):
+        step_path = Path(args.input)
+        metrics, organized_dir, sim_html = run_step_assembly_pipeline(
+            step_path, output_dir, docs_dir, feature_mode=args.feature_mode
+        )
+        print("\n=== v3 STEP Disassembly & Auto-Annotation Summary ===")
+        for k, v in metrics.items():
+            print(f"  {k}: {v}")
+        print(f"\nOrganized individual .step folders:\n  explorer \"{organized_dir}\"")
+        print(f"Interactive SpaceClaim Local Simulator:\n  start \"{sim_html}\"")
+        return
+
+    if not args.input and args.mode == "step":
+        sample_step = PROJECT_ROOT / "data" / "sample_industrial_assembly.step"
+        if not sample_step.exists():
+            _, count = generate_sample_step_assembly(sample_step)
+            print(f"Generated realistic 3D STEP assembly ({count} B-Rep solids): {sample_step}")
+        metrics, organized_dir, sim_html = run_step_assembly_pipeline(
+            sample_step, output_dir, docs_dir, feature_mode=args.feature_mode
+        )
+        print("\n=== v3 STEP Disassembly & Auto-Annotation Summary ===")
+        for k, v in metrics.items():
+            print(f"  {k}: {v}")
+        print(f"\nOrganized individual .step folders:\n  explorer \"{organized_dir}\"")
+        print(f"Interactive SpaceClaim Local Simulator:\n  start \"{sim_html}\"")
+        return
+
+    # Case 2: STL folder / multi-body STL / complex or basic modes
     if args.input:
         input_path = Path(args.input)
         title = f"{input_path.name} (Custom CAD — SpaceClaim Sim)"
     elif args.mode == "basic":
         ds_dir = PROJECT_ROOT / "data" / "cad_dataset"
         if not (ds_dir / "meshes").exists() or not any((ds_dir / "meshes").glob("*.stl")):
-            print("Generating basic 6-part CAD dataset...")
             generate_dataset(ds_dir, samples_per_class=40, seed=42)
         input_path = ds_dir / "meshes"
         title = "Basic_6Class_Assembly.scdoc (Simulated)"
     else:
         ds_dir = PROJECT_ROOT / "data" / "complex_cad_dataset"
         if not (ds_dir / "metadata.csv").exists():
-            print("Generating complex industrial CAD dataset (with 15% non-watertight defects)...")
             generate_complex_dataset(ds_dir, samples_per_class=25, seed=2026)
         input_path = ds_dir / "meshes"
         title = "Complex_Industrial_Assembly.scdoc (Simulated)"
@@ -85,9 +114,7 @@ def main() -> None:
     print("\n=== Auto-Annotation Summary ===")
     for k, v in metrics.items():
         print(f"  {k}: {v}")
-
-    print("\nOpen the interactive SpaceClaim Local Simulator in your browser:")
-    print(f'  start "{sim_html}"')
+    print(f'\nOpen the interactive SpaceClaim Local Simulator:\n  start "{sim_html}"')
 
 
 if __name__ == "__main__":
